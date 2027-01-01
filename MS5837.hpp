@@ -9,6 +9,7 @@ depends: []
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -160,14 +161,16 @@ public:
                                .sample_period_ms = 100,
                                .retry_period_ms = 1000,
                                .task_stack_depth = 1024})
-      : i2c_(&i2c), address_(param.i2c_address), requested_model_(param.model),
+      : i2c_dev_(i2c.RegisterDevice(param.i2c_address)),
+        address_(param.i2c_address), requested_model_(param.model),
         fluid_density_(param.fluid_density),
         sample_period_ms_(param.sample_period_ms),
         retry_period_ms_(param.retry_period_ms),
         topic_(LibXR::Topic::CreateTopic<Data>(param.topic_name)),
         command_file_(
             LibXR::RamFS::CreateCommand(param.command_name, CommandFunc, this)),
-        read_op_(io_sem_, kIoTimeoutMs), write_op_(io_sem_, kIoTimeoutMs) {
+        i2c_read_(LibXR::MakeSync(i2c_dev_.Read, std::chrono::milliseconds{kIoTimeoutMs})),
+        i2c_write_(LibXR::MakeSync(i2c_dev_.Write, std::chrono::milliseconds{kIoTimeoutMs})) {
     ASSERT(address_ <= 0x7FU);
     ASSERT(fluid_density_ > 0.0f);
     ASSERT(param.topic_name != nullptr && param.topic_name[0] != '\0');
@@ -382,12 +385,11 @@ private:
   }
 
   LibXR::ErrorCode WriteCommand(uint8_t command) {
-    return i2c_->Write(address_, LibXR::ConstRawData(&command, sizeof(command)),
-                       write_op_);
+    return i2c_write_(LibXR::ConstRawData(&command, sizeof(command)));
   }
 
   LibXR::ErrorCode ReadBytes(uint8_t *data, size_t size) {
-    return i2c_->Read(address_, LibXR::RawData(data, size), read_op_);
+    return i2c_read_(LibXR::RawData(data, size));
   }
 
   LibXR::ErrorCode ReadAdc(uint8_t conversion_command, uint32_t &value) {
@@ -612,7 +614,7 @@ private:
     return -1;
   }
 
-  LibXR::I2C *i2c_;
+  LibXR::I2CDevice i2c_dev_;
   uint16_t address_;
   Model requested_model_;
   Model model_ = Model::UNRECOGNISED;
@@ -627,8 +629,7 @@ private:
   LibXR::ErrorCode last_error_ = LibXR::ErrorCode::FAILED;
   mutable LibXR::Mutex data_mutex_;
   LibXR::Mutex bus_mutex_;
-  LibXR::Semaphore io_sem_;
-  LibXR::ReadOperation read_op_;
-  LibXR::WriteOperation write_op_;
+  LibXR::SyncTimed<&LibXR::I2CDevice::Read> i2c_read_;
+  LibXR::SyncTimed<&LibXR::I2CDevice::Write> i2c_write_;
   LibXR::Thread thread_;
 };
